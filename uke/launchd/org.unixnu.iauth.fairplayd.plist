@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>org.unixnu.iauth.fairplayd</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>/private/var/ngpu/iauth/scripts/iauth-launch-daemon.sh</string>
+		<string>idroid-fairplayd</string>
+		<string>6968</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>1</integer>
+	<key>UserName</key>
+	<string>root</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>EnablePressuredExit</key>
+	<false/>
+	<key>ExitTimeOut</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>/var/jb/tmp/fairplayd-stdout.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/jb/tmp/fairplayd-stderr.log</string>
+</dict>
+</plist>
