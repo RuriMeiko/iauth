@@ -63,7 +63,10 @@ constexpr uint16_t kDaemonPort = 6969;
 constexpr uint16_t kNacRelayPort = 19836;
 constexpr uint16_t kFairplayPort = 6968;
 constexpr off_t kLogMaxBytes = 512 * 1024;
-constexpr const char* kDefaultStorefront = "143465-19,29";  // CN App Store fallback when unsigned-in
+#ifndef IDROID_DEFAULT_STOREFRONT
+#define IDROID_DEFAULT_STOREFRONT "143465-19,29"  // CN App Store
+#endif
+constexpr const char* kDefaultStorefront = IDROID_DEFAULT_STOREFRONT;  // fallback when unsigned-in
 
 static const char* const kAbsintheRequestsJSON =
     "[{\"criteria\":{\"path\":\"/buyProduct\",\"buyParams\":{\"addFunds\":\"true\"},\"host\":\"buy.itunes.apple.com\"},\"body\":true},"
@@ -1511,6 +1514,15 @@ static void hook_ak_add_serial_hdr(id self, SEL _cmd) {
   }
 }
 
+// Its name on iPadOS 27.0.1.
+static void (*orig_ak_add_dev_serial_hdr)(id, SEL) = nullptr;
+static void hook_ak_add_dev_serial_hdr(id self, SEL _cmd) {
+  if (orig_ak_add_dev_serial_hdr) orig_ak_add_dev_serial_hdr(self, _cmd);
+  if ([self isKindOfClass:[NSMutableURLRequest class]]) {
+    apply_gsa_identity_to_mreq((NSMutableURLRequest*)self, nil, "ak_addDeviceSerial");
+  }
+}
+
 static void (*orig_aa_add_devid_hdr)(id, SEL) = nullptr;
 static void hook_aa_add_devid_hdr(id self, SEL _cmd) {
   if (orig_aa_add_devid_hdr) orig_aa_add_devid_hdr(self, _cmd);
@@ -1978,6 +1990,12 @@ static BOOL hook_acd_mgr_add(id self, SEL _cmd, id item, id svc, id user, id grp
 static BOOL (*orig_acd_mgr_set)(id, SEL, id, id, id, id, id, BOOL, BOOL, id, NSError* __autoreleasing*) = nullptr;
 static BOOL hook_acd_mgr_set(id self, SEL _cmd, id item, id svc, id user, id grp, id acc, BOOL syncable, BOOL, id opts, NSError* __autoreleasing* err) {
   return orig_acd_mgr_set ? orig_acd_mgr_set(self, _cmd, item, svc, user, grp, remap_accessibility_obj(acc), syncable, NO, remap_kc_options(opts), err) : NO;
+}
+
+// The same method without the lock prefix, as iPadOS 27.0.1 has it.
+static BOOL (*orig_acd_mgr_set_plain)(id, SEL, id, id, id, id, id, BOOL, BOOL, id, NSError* __autoreleasing*) = nullptr;
+static BOOL hook_acd_mgr_set_plain(id self, SEL _cmd, id item, id svc, id user, id grp, id acc, BOOL syncable, BOOL, id opts, NSError* __autoreleasing* err) {
+  return orig_acd_mgr_set_plain ? orig_acd_mgr_set_plain(self, _cmd, item, svc, user, grp, remap_accessibility_obj(acc), syncable, NO, remap_kc_options(opts), err) : NO;
 }
 
 static void (*orig_cdpd_handle_state)(id, SEL, id, id, void (^)(BOOL, BOOL, NSError*)) = nullptr;
@@ -5055,6 +5073,17 @@ static void hook_add_cookies4(id self, SEL _cmd, id account, id client, id bag, 
   if (orig_add_cookies4) orig_add_cookies4(self, _cmd, account, client, bag, cleanup);
 }
 
+// iPadOS 27.0.1 adds one more argument.
+static void (*orig_add_cookies5)(id, SEL, id, id, id, BOOL, BOOL) = nullptr;
+static void hook_add_cookies5(id self, SEL _cmd, id account, id client, id bag, BOOL cleanup, BOOL exclude) {
+  if (!account) return;
+  SEL localSel = sel_registerName("ams_isLocalAccount");
+  if ([account respondsToSelector:localSel] && ((BOOL (*)(id, SEL))objc_msgSend)(account, localSel)) {
+    return;
+  }
+  if (orig_add_cookies5) orig_add_cookies5(self, _cmd, account, client, bag, cleanup, exclude);
+}
+
 // AMS Reverse Push disable (PROPER TYPES: NSInteger=2 and AMSPromise<AMSBoolean*>!)
 static NSInteger hook_ams_reverse_push_enabled(id, SEL) { return 2; }
 
@@ -5799,6 +5828,7 @@ void install_all_hooks() {
     added += hook_method("NSMutableURLRequest", "ak_addDeviceUDIDHeader", false, (IMP)hook_ak_add_device_udid_hdr, (IMP*)&orig_ak_add_device_udid_hdr);
     added += hook_method("NSMutableURLRequest", "ak_addProvisioningUDIDHeader", false, (IMP)hook_ak_add_prov_udid_hdr, (IMP*)&orig_ak_add_prov_udid_hdr);
     added += hook_method("NSMutableURLRequest", "ak_addSerialNumberHeader", false, (IMP)hook_ak_add_serial_hdr, (IMP*)&orig_ak_add_serial_hdr);
+    added += hook_method("NSMutableURLRequest", "ak_addDeviceSerialNumberHeader", false, (IMP)hook_ak_add_dev_serial_hdr, (IMP*)&orig_ak_add_dev_serial_hdr);
 
     added += hook_method("AKAbsintheSigner", "signatureForURLRequest:", false, (IMP)hook_ak_absinthe_sig_req, (IMP*)&orig_ak_absinthe_sig_req);
     added += hook_method("AKAbsintheSigner", "signatureForURLRequest:completionHandler:", false, (IMP)hook_ak_absinthe_sig_req_comp, (IMP*)&orig_ak_absinthe_sig_req_comp);
@@ -5851,6 +5881,7 @@ void install_all_hooks() {
     added += hook_method("ACDKeychain", "updateItemForServiceName:username:accessGroup:newValues:options:error:", true, (IMP)hook_acd_kc_update, (IMP*)&orig_acd_kc_update);
     added += hook_method("ACDKeychainManager", "_keychainLock_addItem:forServiceName:username:accessGroup:accessibility:syncable:requiresTouchID:error:", true, (IMP)hook_acd_mgr_add, (IMP*)&orig_acd_mgr_add);
     added += hook_method("ACDKeychainManager", "_keychainLock_setItem:forServiceName:username:accessGroup:accessibility:syncable:requiresTouchID:options:error:", true, (IMP)hook_acd_mgr_set, (IMP*)&orig_acd_mgr_set);
+    added += hook_method("ACDKeychainManager", "_setItem:forServiceName:username:accessGroup:accessibility:syncable:requiresTouchID:options:error:", true, (IMP)hook_acd_mgr_set_plain, (IMP*)&orig_acd_mgr_set_plain);
   }
 
   if (g_is_cdpd) {
@@ -5904,6 +5935,7 @@ void install_all_hooks() {
       added += hook_method("ACAccountStore", "_ams_localiTunesAccountForAccountMediaType:updateStorefront:", false, (IMP)hook_acct_for_media, (IMP*)&orig_acct_for_media);
       added += hook_method("ACAccountStore", "_updateStorefrontInLocalAccount:", false, (IMP)hook_update_sf, (IMP*)&orig_update_sf);
       added += hook_method("NSMutableURLRequest", "ams_addCookiesForAccount:clientInfo:bag:cleanupGlobalCookies:", false, (IMP)hook_add_cookies4, (IMP*)&orig_add_cookies4);
+      added += hook_method("NSMutableURLRequest", "ams_addCookiesForAccount:clientInfo:bag:cleanupGlobalCookies:excludeAccountIdentifierCookies:", false, (IMP)hook_add_cookies5, (IMP*)&orig_add_cookies5);
       added += hook_method("AMSURLSession", "createDataTaskWithRequest:signpostID:activity:dataTaskCreationCompletionHandler:requestCompletionHandler:", false, (IMP)hook_sess_create, (IMP*)&orig_sess_create);
       added += hook_method("AMSMediaTokenService", "fetchMediaToken", false, (IMP)hook_fetch_media_token, (IMP*)&orig_fetch_media_token);
       added += hook_method("AMSURLResult", "data", false, (IMP)hook_result_data, (IMP*)&orig_result_data);

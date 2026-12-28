@@ -14,6 +14,7 @@
 // name no StandardErrorPath: launchd does not start a job whose log it cannot open. So
 // when stderr goes nowhere, send it (and stdout) to <root>/tmp/<name>-stderr.log here.
 static inline void idroid_daemon_setup(const char *name) {
+  mkdir(idroid_jbpath(""), 0755);  // UniXNU ships no bootstrap that would have made the root
   const char *tmp = idroid_jbpath("/tmp");
   if (mkdir(tmp, 01777) == 0) chmod(tmp, 01777);  // mkdir applies the umask
   mkdir(idroid_jbpath("/var"), 0755);

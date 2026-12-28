@@ -9,6 +9,9 @@
 // would never take effect. ElleKit, which loads this dylib, also provides MSHookFunction.
 //
 // Only the processes listed below are patched.
+//
+// UniXNU has no ElleKit: its kernel puts this dylib in DYLD_INSERT_LIBRARIES at exec, where
+// dyld does honour interposing. IDROID_DYLD_INTERPOSE builds that variant.
 
 #include "function_hooks.h"
 #include "jbroot.h"
@@ -34,14 +37,33 @@ void xpc_connection_resume(void *connection);
 void xpc_release(void *object);
 }
 
+#ifdef IDROID_DYLD_INTERPOSE
+// dyld interposes for the whole process before any constructor runs, so each hook passes
+// calls through until install_function_hooks() has matched the process name.
+static bool g_keychain_hooks = false;
+static bool g_store_hooks = false;
+#else
+static constexpr bool g_keychain_hooks = true;
+static constexpr bool g_store_hooks = true;
+#endif
+
 static __thread int t_in_sec_item = 0;
 static __thread int t_in_fp_xpc = 0;
 
+#ifdef IDROID_DYLD_INTERPOSE
+// dyld leaves the interposing image's own references alone, so these are the originals.
+#define orig_SecItemAdd SecItemAdd
+#define orig_SecItemUpdate SecItemUpdate
+#define orig_bootstrap_look_up bootstrap_look_up
+#define orig_bootstrap_look_up2 bootstrap_look_up2
+#define orig_xpc_create_mach xpc_connection_create_mach_service
+#else
 static OSStatus (*orig_SecItemAdd)(CFDictionaryRef, CFTypeRef *) = NULL;
 static OSStatus (*orig_SecItemUpdate)(CFDictionaryRef, CFDictionaryRef) = NULL;
 static int (*orig_bootstrap_look_up)(uint32_t, const char *, uint32_t *) = NULL;
 static int (*orig_bootstrap_look_up2)(uint32_t, const char *, uint32_t *, pid_t, uint64_t) = NULL;
 static void *(*orig_xpc_create_mach)(const char *, void *, uint64_t) = NULL;
+#endif
 
 static bool is_fairplay_service_name(const char *name) {
   if (!name) return false;
@@ -71,7 +93,7 @@ static CFDictionaryRef adjust_kc_dict(CFDictionaryRef dict) {
 }
 
 static OSStatus hook_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
-  CFDictionaryRef adj = t_in_sec_item == 0 ? adjust_kc_dict(attributes) : NULL;
+  CFDictionaryRef adj = g_keychain_hooks && t_in_sec_item == 0 ? adjust_kc_dict(attributes) : NULL;
   if (!adj) return orig_SecItemAdd(attributes, result);
   t_in_sec_item++;
   OSStatus st = orig_SecItemAdd(adj, result);
@@ -81,8 +103,8 @@ static OSStatus hook_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 }
 
 static OSStatus hook_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attrs) {
-  CFDictionaryRef adjQ = t_in_sec_item == 0 ? adjust_kc_dict(query) : NULL;
-  CFDictionaryRef adjA = t_in_sec_item == 0 ? adjust_kc_dict(attrs) : NULL;
+  CFDictionaryRef adjQ = g_keychain_hooks && t_in_sec_item == 0 ? adjust_kc_dict(query) : NULL;
+  CFDictionaryRef adjA = g_keychain_hooks && t_in_sec_item == 0 ? adjust_kc_dict(attrs) : NULL;
   if (!adjQ && !adjA) return orig_SecItemUpdate(query, attrs);
   t_in_sec_item++;
   OSStatus st = orig_SecItemUpdate(adjQ ? adjQ : query, adjA ? adjA : attrs);
@@ -95,7 +117,7 @@ static OSStatus hook_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attrs)
 // --- FairPlay IPC short-circuit (fairplayd.H2 is disabled on iDroid) ---
 
 static int hook_bootstrap_look_up(uint32_t bp, const char *service_name, uint32_t *sp) {
-  if (is_fairplay_service_name(service_name)) {
+  if (g_store_hooks && is_fairplay_service_name(service_name)) {
     if (sp) *sp = 0;
     return 1102;  // BOOTSTRAP_UNKNOWN_SERVICE
   }
@@ -104,7 +126,7 @@ static int hook_bootstrap_look_up(uint32_t bp, const char *service_name, uint32_
 
 static int hook_bootstrap_look_up2(uint32_t bp, const char *service_name, uint32_t *sp,
                                    pid_t target_pid, uint64_t flags) {
-  if (is_fairplay_service_name(service_name)) {
+  if (g_store_hooks && is_fairplay_service_name(service_name)) {
     if (sp) *sp = 0;
     return 1102;  // BOOTSTRAP_UNKNOWN_SERVICE
   }
@@ -112,7 +134,7 @@ static int hook_bootstrap_look_up2(uint32_t bp, const char *service_name, uint32
 }
 
 static void *hook_xpc_create_mach(const char *name, void *targetq, uint64_t flags) {
-  if (t_in_fp_xpc == 0 && is_fairplay_service_name(name)) {
+  if (g_store_hooks && t_in_fp_xpc == 0 && is_fairplay_service_name(name)) {
     t_in_fp_xpc++;
     void *client = NULL;
     void *listener = xpc_connection_create(NULL, NULL);
@@ -136,6 +158,18 @@ static void *hook_xpc_create_mach(const char *name, void *targetq, uint64_t flag
 
 // --- Installation ---
 
+#ifdef IDROID_DYLD_INTERPOSE
+#define IDROID_INTERPOSE(replacement, original) \
+  __attribute__((used, section("__DATA,__interpose"))) static const struct { \
+    const void *with; \
+    const void *what; \
+  } interpose_##replacement = {(const void *)&replacement, (const void *)&original}
+IDROID_INTERPOSE(hook_SecItemAdd, SecItemAdd);
+IDROID_INTERPOSE(hook_SecItemUpdate, SecItemUpdate);
+IDROID_INTERPOSE(hook_bootstrap_look_up, bootstrap_look_up);
+IDROID_INTERPOSE(hook_bootstrap_look_up2, bootstrap_look_up2);
+IDROID_INTERPOSE(hook_xpc_create_mach, xpc_connection_create_mach_service);
+#else
 typedef void (*ms_hook_function_t)(void *symbol, void *replacement, void **original);
 
 // Looked up at run time: ElleKit's install name differs between the two bootstraps, and
@@ -148,6 +182,7 @@ static ms_hook_function_t find_ms_hook_function(void) {
   }
   return (ms_hook_function_t)fn;
 }
+#endif
 
 static bool in_list(const char *name, const char *const *list, size_t count) {
   for (size_t i = 0; i < count; ++i) {
@@ -173,6 +208,11 @@ int install_function_hooks(const char *process) {
   const bool store = in_list(process, kStoreProcs, sizeof(kStoreProcs) / sizeof(kStoreProcs[0]));
   if (!keychain && !store) return 0;
 
+#ifdef IDROID_DYLD_INTERPOSE
+  g_keychain_hooks = keychain;
+  g_store_hooks = store;
+  return (keychain ? 2 : 0) + (store ? 3 : 0);
+#else
   ms_hook_function_t hook = find_ms_hook_function();
   if (!hook) return -1;
 
@@ -196,4 +236,5 @@ int install_function_hooks(const char *process) {
         (void **)&orig_xpc_create_mach);
   }
   return installed;
+#endif
 }
